@@ -1,0 +1,185 @@
+---
+title: "Hominin ECV Analysis"
+author: "Nico Jaworski"
+date: 11/18/2026
+format:
+  html:
+    toc: true
+    code-fold: true
+execute:
+  echo: true
+  warning: false
+---
+
+### 1.3 Loading the Data
+
+```{python}
+#| label: setup
+#| message: false
+
+import pandas as pd
+import numpy as np
+import statsmodels.formula.api as smf
+import patsy
+from plotnine import *
+
+ecv = pd.read_csv('ecv_by_specimen.csv')
+
+# Put the grades in evolutionary order (otherwise they sort alphabetically)
+grade_order = ['archaic', 'mega', 'trans', 'pre.mod']
+ecv['grade'] = pd.Categorical(ecv['grade'], categories=grade_order, ordered=True)
+
+print(ecv.shape)
+print('Missing grades:', ecv['grade'].isna().sum())
+ecv.head()
+```
+
+### 2.1 Building a Simple Design Matrix
+
+```{python}
+#| label: design-matrix-simple
+
+import patsy
+
+y, X = patsy.dmatrices('ecv_median_cm3 ~ age_mid_Ma', data=ecv, return_type='dataframe')
+print('Response (y):')
+print(y.head())
+print('\nDesign matrix (X):')
+print(X.head())
+print('\nX columns:', X.columns.tolist())
+```
+
+**Question 2.1.** The columns in X are Intercept and age_mid_Ma. The intercept column value is 1.0 for every row because it represents the baseline term in the regression model.
+
+### 2.2 Building a Multiple Design Matrix
+
+```{python}
+#| label: design-matrix-multiple
+
+y2, X2 = patsy.dmatrices('ecv_median_cm3 ~ age_mid_Ma + C(grade)', data=ecv, return_type='dataframe')
+print('X2 shape:', X2.shape)
+print('X2 columns:', X2.columns.tolist())
+print(X2.head(8))
+```
+
+**Question 2.2.** X2 has 5 columns. The first column is the intercept value of the regression model. Columns 2, 3, and 4 are the dummy variables for the three levels of the categorical variable grade (C(grade)[T.mega], C(grade)[T.pre.mod], and C(grade)[T.trans]). The last column is age_mid_Ma, which is a continuous variable. The grade reference level 'archaic' is not included in the design matrix because it is the baseline against which the other levels are compared.
+
+### 2.3 Inspecting the Encoding
+
+```{python}
+#| label: inspect-encoding
+
+col = 'C(grade)[T.mega]'
+rows = X2.index[X2[col] == 1]
+print(f'Rows where {col} == 1:')
+print(ecv.loc[rows, ['taxon', 'grade', 'ecv_median_cm3', 'age_mid_Ma']].head())
+```
+
+### 3.1 Simple Regression: ECV \~ age
+
+```{python}
+#| label: ols-simple
+
+import statsmodels.formula.api as smf
+
+model1 = smf.ols('ecv_median_cm3 ~ age_mid_Ma', data=ecv).fit()
+print(model1.summary())
+```
+
+**Question 3.1.** Slope = -294.14, p < 0.001, R-squared = 0.75. Yes, ECV is significantly associated with age in this model. Biologically, the slope indicates that ECV increases as we move towards the present.
+
+### 3.2 Multiple Regression: ECV \~ age + grade
+
+```{python}
+#| label: ols-multiple
+
+model2 = smf.ols('ecv_median_cm3 ~ age_mid_Ma + C(grade)', data=ecv).fit()
+print(model2.summary())
+```
+
+**Question 3.2.** The R-squared value in model2 is 0.809, suggesting that grade does improve fit compared to model1. The sign and size of C(grade)[T.pre.mod] indicates that pre.mod specimens have a higher ECV than archaic specimens of the same age, however the relatively high p-value suggests the difference may not be statistically significant.
+
+### 3.3 Residual Diagnostic Plot
+
+```{python}
+#| label: fig-residuals
+#| fig-cap: "Residuals vs. fitted values for the multiple regression model"
+#| fig-width: 6
+#| fig-height: 4
+
+ecv_diag = ecv.copy()
+ecv_diag['fitted'] = model2.fittedvalues
+ecv_diag['resid'] = model2.resid
+
+(
+    ggplot(ecv_diag, aes(x='fitted', y='resid'))
+    + geom_point(alpha=0.5)
+    + geom_hline(yintercept=0, color='red', linetype='dashed')
+    + labs(x='Fitted values', y='Residuals',
+           title='Residuals vs. Fitted')
+    + theme_bw()
+)
+```
+
+**Question 3.3.** The residual plot shows increased variance as ECV increases relative to the fitted line. The residuals scatter arund 0 with no clear pattern, suggesting that the model is appropriate for the data. 
+
+### 3.4 Interaction Term
+
+```{python}
+#| label: ols-interaction
+
+model3 = smf.ols('ecv_median_cm3 ~ age_mid_Ma * C(grade)', data=ecv).fit()
+print(model3.summary())
+```
+
+**Question 3.4.** The interaction term afe_mid_Ma:C(grade)[T.pre.mod] tests whether the slope of ECV vs. age differs between pre.mod and archaic specimens. The p-value for this term is 0.001, indicating that the slopes are significantly different. The interaction does slightly improve R-squared.
+
+### 4.1 A Polished Figure with a Cross-Reference
+
+```{python}
+#| label: fig-ecv-fitted
+#| fig-cap: "Observed ECV and OLS fitted line (ECV ~ age). Points colored by grade."
+#| fig-width: 7
+#| fig-height: 4.5
+
+pred = pd.DataFrame({'age_mid_Ma': np.linspace(ecv['age_mid_Ma'].min(),
+                                                ecv['age_mid_Ma'].max(), 200)})
+pred['ecv_pred'] = model1.predict(pred)
+
+(
+    ggplot(ecv, aes(x='age_mid_Ma', y='ecv_median_cm3', color='grade'))
+    + geom_point(alpha=0.6, size=2)
+    + geom_line(aes(x='age_mid_Ma', y='ecv_pred'), data=pred,
+                color='black', size=1, inherit_aes=False)
+    + scale_x_reverse()
+    + labs(x='Age (Ma)', y='ECV (cm³)', color='Grade',
+           title='Hominin ECV through time')
+    + theme_bw()
+)
+```
+
+**Figure Caption:** As shown in @fig-ecv-fitted, ECV increases toward the present, though considerable variation is present across grades.
+
+**Question 4.1** In my case it rendered properly!
+
+### 4.2 Inline Python Results
+
+The simple regression explains `{python} f"{model1.rsquared:.3f}"` of the variance in ECV. For every additional million years into the past, ECV decreases by `{python} f"{abs(model1.params['age_mid_Ma']):.1f}"` cc on average (p `{python} "< 0.001" if model1.pvalues['age_mid_Ma'] < 0.001 else "= " + f"{model1.pvalues['age_mid_Ma']:.3f}"`).
+
+### 4.3 A Model Comparison Table
+
+```{python}
+#| label: tbl-model-comparison
+#| tbl-cap: "Comparison of three OLS models for ECV"
+
+comparison = pd.DataFrame({
+    'Model': ['ECV ~ age', 'ECV ~ age + C(grade)', 'ECV ~ age * C(grade)'],
+    'R-squared': [round(m.rsquared, 3) for m in [model1, model2, model3]],
+    'Adj. R-squared': [round(m.rsquared_adj, 3) for m in [model1, model2, model3]],
+    'AIC': [round(m.aic, 1) for m in [model1, model2, model3]],
+    'N': [int(m.nobs) for m in [model1, model2, model3]]
+})
+comparison
+```
+
+**Question 4.2** Based on the R-Squared and AIC values, the ECV ~ age*C(grade) model is the best fit, as it has the highest R-Squared and lowest AIC.
